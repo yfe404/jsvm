@@ -46,7 +46,10 @@ v8_use_external_startup_data = false   # snapshot lands inside the .a
 v8_enable_i18n_support = false     # -8MB code, and no icudtl.dat to ship
 icu_use_data_file = false
 v8_enable_temporal_support = false # MANDATORY: see README, link breaks otherwise
-v8_enable_webassembly = false     # -5MB
+# REQUIRED for the target collector: jbFdNf is a WASM export return value that
+# it hashes. Without WASM the probe emits its -1 sentinel and DataDome rejects
+# the payload (bisected: browser value 2/4, sentinel 0/4). Costs about 6 MB.
+v8_enable_webassembly = true
 v8_enable_gdbjit = false
 v8_enable_test_features = false
 v8_deprecation_warnings = false
@@ -56,7 +59,10 @@ use_glib = false
 use_udev = false
 
 # --- performance -----------------------------------------------------------
-v8_enable_builtins_optimization = true
+# false, not true: with v8_enable_webassembly the optimised-builtins path wants
+# tools/builtins-pgo/profiles/x64.profile, which this checkout does not ship
+# (ninja: 'missing and no known rule to make it').
+v8_enable_builtins_optimization = false
 
 # ABI-AFFECTING. These two change struct layouts. The embedder must compile
 # with the matching -D defines or you get silent heap corruption, not a link

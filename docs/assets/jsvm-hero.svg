@@ -41,11 +41,11 @@
 
     <g transform="translate(0 340)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
       <g>
-        <text x="0" y="0" fill="#67f5c8" font-size="30" font-weight="700">22.6 MB</text>
+        <text x="0" y="0" fill="#67f5c8" font-size="30" font-weight="700">28.7 MB</text>
         <text x="0" y="28" fill="#7f91b5" font-size="14">STRIPPED BINARY</text>
       </g>
       <g transform="translate(168 0)">
-        <text x="0" y="0" fill="#86adff" font-size="30" font-weight="700">~3 ms</text>
+        <text x="0" y="0" fill="#86adff" font-size="30" font-weight="700">~4 ms</text>
         <text x="0" y="28" fill="#7f91b5" font-size="14">FIRST EVALUATION</text>
       </g>
       <g transform="translate(318 0)">

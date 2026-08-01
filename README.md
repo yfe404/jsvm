@@ -8,7 +8,7 @@
   <p>
     <img alt="Build verified" src="https://img.shields.io/badge/build-verified-67d9b1?style=flat-square">
     <img alt="V8 14.0.126" src="https://img.shields.io/badge/V8-14.0.126-72a7ff?style=flat-square">
-    <img alt="22.6 MB static binary" src="https://img.shields.io/badge/binary-22.6_MB-ffad82?style=flat-square">
+    <img alt="28.7 MB static binary" src="https://img.shields.io/badge/binary-28.7_MB-ffad82?style=flat-square">
     <img alt="C++20" src="https://img.shields.io/badge/C%2B%2B-20-9b8cff?style=flat-square">
     <img alt="Linux x86-64" src="https://img.shields.io/badge/platform-Linux_x86--64-aab8d4?style=flat-square">
   </p>
@@ -19,7 +19,7 @@ jsvm evaluates one JavaScript file in a fresh V8 isolate, prints the result, and
 The final Docker image contains that binary and nothing else. There is no Node.js runtime, shell, shared library, package loader, or separate snapshot file.
 
 > [!NOTE]
-> The pinned V8 14.0.126 build is compiled and smoke-tested. It produced a 22.6 MB binary, a 277 KB custom snapshot, and a 22.7 MB `scratch` image.
+> The WebAssembly-enabled V8 14.0.126 build is compiled and smoke-tested. It produced a 28.7 MB binary, a 298 KB custom snapshot, and a 28.7 MB `scratch` image.
 
 ## Why jsvm?
 
@@ -204,16 +204,16 @@ make V8_ROOT=/path/to/v8 check
 
 ### Verified footprint
 
-The initial V8 14.0.126 build produced:
+The verified WebAssembly-enabled V8 14.0.126 build produced:
 
 | Artifact | Size |
 |---|---:|
-| `libv8_monolith.a` | 98 MB |
-| stripped `jsvm` static PIE | 22.6 MB |
-| custom startup snapshot | 277 KB |
-| final `scratch` image | 22.7 MB |
+| `libv8_monolith.a` | 125 MB |
+| stripped `jsvm` static PIE | 28.7 MB |
+| custom startup snapshot | 298 KB |
+| final `scratch` image | 28.7 MB |
 
-`1 + 1` reached evaluation in about 3 ms on the verification host, compared with 16 ms for Node.js on that host. Measure your own workload and hardware before setting latency budgets.
+`1 + 1` process launches averaged 3.7 ms across three 200-run rounds. Node.js 25 averaged 14.7–17.0 ms across three 100-run rounds on the same host. Measure your workload before setting latency budgets.
 
 ## Customize the runtime
 
@@ -236,7 +236,9 @@ An old snapshot can call the wrong native address when the external-reference or
 
 jsvm runs classic scripts, not ES modules. It has no module loader, timers, `fetch`, filesystem API, `process`, CommonJS globals, or browser DOM.
 
-The build also removes `Intl`, Temporal, and WebAssembly to reduce size and external data requirements. Add features only when your workload needs them.
+The build removes `Intl` and Temporal to reduce size and external data requirements. WebAssembly stays enabled because the target collector hashes the return value of its `jbFdNf` WASM export.
+
+Disabling WebAssembly makes that probe emit its `-1` sentinel and causes DataDome to reject the payload. The feature adds about 6 MB to the stripped binary.
 
 `--single-threaded` disables background compilation and concurrent marking. That favors jobs under roughly 100 ms; long-running or hot workloads may perform better with V8's default platform.
 
@@ -273,6 +275,10 @@ For high-throughput trusted jobs, keep one isolate per worker thread and create 
 ### Keep Temporal disabled
 
 With this standalone monolith, enabling Temporal leaves an unresolved `temporal_rs_Instant_epoch_milliseconds` symbol. Linking the Rust `temporal_capi` archive is possible but defeats this build's size goal.
+
+### Disable optimized built-ins
+
+WebAssembly's optimized-builtins path expects `tools/builtins-pgo/profiles/x64.profile`. The standalone shallow checkout lacks that profile, so `v8_enable_builtins_optimization=false` is required.
 
 ### Extract ABI defines
 
