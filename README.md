@@ -1,130 +1,293 @@
-# jsvm
+<div align="center">
+  <img src="docs/assets/jsvm-hero.svg" alt="A JavaScript file passes through a compact V8 isolate with an embedded startup snapshot and becomes structured output." width="100%">
 
-A single static binary that evaluates one JavaScript file and exits. V8 with the
-features you don't need compiled out, a build-time startup snapshot, and nothing
-else. Ships on `scratch`.
+  <h1>jsvm</h1>
 
-Expected result: **~28-35 MB image, 3-8 ms to first eval.**
+  <p><strong>A small, fast V8 runner for one-shot JavaScript.</strong></p>
 
-## Status
+  <p>
+    <img alt="Build verified" src="https://img.shields.io/badge/build-verified-67d9b1?style=flat-square">
+    <img alt="V8 14.0.126" src="https://img.shields.io/badge/V8-14.0.126-72a7ff?style=flat-square">
+    <img alt="22.6 MB static binary" src="https://img.shields.io/badge/binary-22.6_MB-ffad82?style=flat-square">
+    <img alt="C++20" src="https://img.shields.io/badge/C%2B%2B-20-9b8cff?style=flat-square">
+    <img alt="Linux x86-64" src="https://img.shields.io/badge/platform-Linux_x86--64-aab8d4?style=flat-square">
+  </p>
+</div>
 
-Written and reviewed, **not compiled**. V8's embedder API drifts every few
-releases, and the three most likely breakages are marked `VERSION RISK` in the
-source. Budget an hour for the first successful build.
+jsvm evaluates one JavaScript file in a fresh V8 isolate, prints the result, and exits. It packages a stripped V8 build, host bindings, and a custom startup snapshot into one static PIE binary.
+
+The final Docker image contains that binary and nothing else. There is no Node.js runtime, shell, shared library, package loader, or separate snapshot file.
+
+> [!NOTE]
+> The pinned V8 14.0.126 build is compiled and smoke-tested. It produced a 22.6 MB binary, a 277 KB custom snapshot, and a 22.7 MB `scratch` image.
+
+## Why jsvm?
+
+| Property | What it gives you |
+|---|---|
+| One static binary | Copy `/jsvm` into a minimal image and run it without runtime files. |
+| Embedded startup snapshot | Bake shared JavaScript helpers into the heap at build time. |
+| Fresh isolate per run | Discard all JavaScript state when the process exits. |
+| Runtime limits | Set a wall-clock timeout and V8 old-space ceiling from the CLI. |
+| Persistent code cache | Reuse compiled code for a recurring script. |
+| Tiny host surface | Start with `print()` and add only the native functions your workload needs. |
+
+jsvm fits short-lived transforms, validation jobs, isolated compute, and JavaScript bundles that need V8 semantics without Node's startup and deployment footprint.
+
+## Quick start
+
+Build the image from this checkout:
+
+```sh
+docker build -t jsvm .
+```
+
+The examples use Docker syntax. Podman works with the same commands after replacing `docker` with `podman`.
+
+The first build fetches and compiles V8. On the verified 16-core build it took 25–40 minutes and used about 15 GB of scratch disk; Docker caches that heavy stage.
+
+Evaluate an expression from standard input:
+
+```console
+$ printf '1 + 1\n' | docker run --rm -i jsvm
+2
+```
+
+Emit machine-readable output:
+
+```console
+$ printf 'jsvm.emit({ready: true})\n' | docker run --rm -i jsvm --quiet
+{"ready":true}
+```
+
+Run a local file through standard input while giving V8 a stable script origin:
+
+```sh
+docker run --rm -i jsvm \
+  --origin=https://example.invalid/app.js \
+  --quiet < app.js
+```
+
+## Execution model
+
+<p align="center">
+  <img src="docs/assets/execution-model.svg" alt="The build turns V8, host bindings, and preload JavaScript into one static binary. Each invocation creates a fresh isolate, runs one script, and exits." width="100%">
+</p>
+
+The build tool evaluates [`src/preload.js`](src/preload.js) once and serializes its context. The linker embeds that blob in `.rodata`, next to the runner and the feature-stripped V8 monolith.
+
+Each invocation creates a fresh isolate from the embedded context, compiles one classic script, runs its microtasks, writes output, and disposes the process.
+
+## Use it
+
+### Input and output
+
+Pass a script path or omit it to read standard input:
+
+```sh
+build/jsvm job.js
+printf '40 + 2\n' | build/jsvm
+```
+
+jsvm prints a non-`undefined` completion value unless you pass `--quiet`. Object completion values use JavaScript string conversion, so use `jsvm.emit()` when a caller expects JSON.
+
+```js
+const result = { answer: 42 };
+jsvm.emit(result);
+```
+
+Promise microtasks run before exit:
+
+```console
+$ printf 'Promise.resolve(42).then(jsvm.emit)\n' | build/jsvm --quiet
+42
+```
+
+### Runtime API
+
+The startup snapshot exposes four helpers:
+
+| Global | Behavior |
+|---|---|
+| `print(...values)` | Converts values to strings, joins them with spaces, and writes one line. |
+| `jsvm.emit(value)` | Writes `JSON.stringify(value)` followed by a newline. |
+| `jsvm.assert(condition, message)` | Throws an `Error` when the condition is false. |
+| `clone(value)` | Clones JSON-compatible data through stringify and parse. |
+
+[`src/preload.js`](src/preload.js) defines the JavaScript helpers. [`src/bindings.cc`](src/bindings.cc) installs `print()` as the only native host function.
+
+### Pin the script origin
+
+V8 includes the script origin in `Error().stack`. A script that reads its own stack therefore consumes the origin as program input.
+
+Use `--origin=NAME` when invocation paths differ across machines, containers, or input modes:
+
+```sh
+build/jsvm --origin=https://geo.captcha-delivery.com/interstitial/ bundle.js
+```
+
+One 250 KB obfuscated anti-bot bundle reads its own stack inside module 872. Identical source produced three different values when only its origin changed:
+
+| V8 script origin | Observed `i` |
+|---|---:|
+| `out/bundle.js` | `292825` |
+| `<stdin>` | `291624` |
+| `https://geo.captcha-delivery.com/interstitial/` | `299580` |
+
+These values belong to that workload, not to a benchmark. They show why reproducible callers should pin an origin instead of inheriting a file path or `<stdin>`.
+
+### Reuse compiled code
+
+`--cache=PATH` reads a V8 code cache when the file exists and writes one after a successful uncached run. V8 rejects stale cache data and jsvm replaces it after compiling the source.
+
+```sh
+build/jsvm --cache=bundle.v8cache --origin=/app/bundle.js bundle.js
+build/jsvm --cache=bundle.v8cache --origin=/app/bundle.js bundle.js
+```
+
+Keep the source, V8 build, relevant V8 flags, and origin stable between runs. Treat cache files as disposable build artifacts.
+
+## CLI reference
+
+```text
+jsvm [options] [script.js]
+
+  --timeout=MS   wall-clock limit, 0 disables (default: 5000)
+  --heap=MB      V8 old-space ceiling (default: 128)
+  --cache=PATH   read or write a persistent code cache
+  --origin=NAME  resource name exposed through Error().stack
+  --quiet        suppress the script completion value
+  --v8=FLAG      pass one flag to V8; repeat for more flags
+  -h, --help     print usage
+```
+
+With no `script.js`, jsvm reads standard input. The default origin is the script path or `<stdin>`.
+
+| Exit | Meaning |
+|---:|---|
+| `0` | The script completed. |
+| `1` | Compilation or execution threw an uncaught exception. |
+| `2` | The CLI input or script file was invalid. |
+| `70` | V8 rejected the embedded snapshot. Rebuild the binary and snapshot together. |
+| `124` | The wall-clock watchdog terminated execution. |
+| `125` | An out-of-memory path reached jsvm's V8 OOM handler. See the heap-limit note below. |
+
+> [!WARNING]
+> On the pinned V8 build, exhausting the configured heap prints V8's GC report and aborts before the OOM handler runs. The ceiling works, but callers must not rely on exit `125` to detect it.
+
+Some `--v8` flags affect V8's snapshot hash. If a flag causes rejection, add it to the shared `kV8Flags` value in [`src/bindings.cc`](src/bindings.cc) and rebuild both artifacts.
 
 ## Build
 
-```sh
-docker build --target v8src -t v8src:14.0.126 .   # 25-40 min, cache this
-docker build -t jsvm:latest .                     # ~2 min after the above
-```
+### Docker
 
-Then:
+Build only the expensive V8 stage when you want to prewarm the local cache:
 
 ```sh
-echo '1 + 1' | docker run -i --rm jsvm
-echo 'jsvm.emit({ok: true})' | docker run -i --rm jsvm --quiet
+docker build --target v8src -t jsvm-v8:14.0.126 .
+docker build -t jsvm:latest .
 ```
 
-Locally, against an existing V8 checkout:
+The final stage runs as numeric UID/GID `65532:65532` on `scratch`. It targets Linux x86-64.
+
+### Existing V8 checkout
+
+Build against a V8 tree that already contains `out/rel/obj/libv8_monolith.a`:
 
 ```sh
 make V8_ROOT=/path/to/v8 verify-abi
-make V8_ROOT=/path/to/v8 -j$(nproc)
+make V8_ROOT=/path/to/v8 -j"$(nproc)"
 make V8_ROOT=/path/to/v8 check
 ```
 
-## How the pieces fit
+`make verify-abi` reads ABI-affecting defines from the actual GN output. Run it after every V8 change.
 
-| File | Role |
-|---|---|
-| `args.gn` | V8 build config. Feature strip and the two ABI-affecting flags. |
-| `src/bindings.{h,cc}` | Host functions, the external reference table, error reporting. Shared so the snapshot builder and runner agree on the global shape. |
-| `src/mksnapshot_tool.cc` | Build-time: evaluates `preload.js`, serializes the heap. |
-| `src/preload.js` | JS baked into the snapshot. |
-| `src/snapshot_blob.S` | `.incbin` of the blob, because `scratch` has no filesystem to read it from. |
-| `src/jsvm.cc` | The runner. Watchdog, heap cap, code cache. |
+### Verified footprint
 
-The build is two-stage by necessity: `mksnapshot_tool` cannot use a snapshot,
-`jsvm` must. Same object files otherwise.
+The initial V8 14.0.126 build produced:
 
-## The four things that will break
+| Artifact | Size |
+|---|---:|
+| `libv8_monolith.a` | 98 MB |
+| stripped `jsvm` static PIE | 22.6 MB |
+| custom startup snapshot | 277 KB |
+| final `scratch` image | 22.7 MB |
 
-**1. `v8_enable_temporal_support = false` is mandatory.** Leave it on and the
-link fails with `undefined symbol: temporal_rs_Instant_epoch_milliseconds`.
-Temporal is now backed by a Rust crate (`boa-dev/temporal`) that is not in the
-monolith. The workaround is building `temporal_capi` with cargo and linking
-`libtemporal_capi.a` alongside; not worth it for a sandbox.
+`1 + 1` reached evaluation in about 3 ms on the verification host, compared with 16 ms for Node.js on that host. Measure your own workload and hardware before setting latency budgets.
 
-**2. ABI defines are extracted, never typed.** `v8_enable_pointer_compression`
-and `v8_enable_sandbox` change struct layouts. If the embedder's defines don't
-match the monolith's, you get silent heap corruption rather than a link error.
-The Makefile reads them from `gn desc`. `make verify-abi` fails loudly if that
-ever returns nothing, which is the actual dangerous case.
+## Customize the runtime
 
-**3. `use_custom_libcxx = false` and `use_sysroot = false` are on purpose.**
-`v8.h` exposes `std::unique_ptr`, `std::shared_ptr`, and `std::vector` in its
-public API. Build the monolith against V8's bundled libc++ and the embedder
-against the system's, and those types have different layouts on either side of
-the boundary. Using system headers on both sides removes the class of problem.
-Use the clang under `third_party/llvm-build`, which the Makefile does by default.
+### Bake in JavaScript
 
-**4. `SnapshotCreator`'s constructor keeps changing.** It has had at least three
-signatures across recent V8 versions. `src/mksnapshot_tool.cc` lists the
-alternatives in a comment; check `include/v8-snapshot.h` in your checkout.
+Put pure JavaScript that every job needs in [`src/preload.js`](src/preload.js). Parsers, validators, polyfills, and immutable lookup data are good candidates.
 
-## Runtime notes
+The snapshot freezes build-time values. Do not bake in `Date.now()`, `Math.random()`, open handles, pending work, or state that must differ between invocations.
 
-```
-jsvm [options] [script.js]        reads stdin when no script is given
+### Add a native host function
 
-  --timeout=MS   wall-clock limit, 0 disables (default 5000)
-  --heap=MB      old-space ceiling (default 128)
-  --cache=PATH   read/write a persistent code cache
-  --quiet        do not print the completion value
-  --v8=FLAG      pass a flag through, repeatable
-```
-
-Exit codes: `0` ok, `1` uncaught exception, `2` usage, `124` timeout (matching
-`timeout(1)`), `125` heap ceiling exceeded.
-
-**`--single-threaded` is set in the source.** It drops the background compile
-and concurrent-marking threads, which is a net win for scripts under ~100 ms and
-a loss for anything long-running. If your workload is the latter, remove it and
-switch `NewSingleThreadedDefaultPlatform` back to `NewDefaultPlatform`.
-
-**Worth trying:** `--v8=--max-semi-space-size=32` sizes the young generation so
-short scripts never scavenge at all. Zero GC for the run.
-
-**Not worth trying:** `--jitless`. It costs 5-20x on hot code. If your runtime
-blocks W^X mappings and forces it, you should not be using V8.
-
-**V8 reserves a large virtual address range** for the sandbox. Harmless under
-cgroup v2 memory limits, fatal under `RLIMIT_AS` or a restrictive seccomp
-profile. Test on the real target runtime before tuning anything else.
-
-## Scaling past one-shot
-
-This binary is process-per-script, which costs 3-8 ms of isolate setup each
-time. If that dominates your workload, the shape to move to is:
-
-- one `Isolate` per worker thread, held for process lifetime
-- one `Context::FromSnapshot` per job, disposed after
-
-Context creation from a snapshot is tens to hundreds of microseconds against
-2-5 ms for a fresh isolate, so roughly a 20x improvement on per-job overhead.
-
-The tradeoff is a real one: **a context is not a security boundary.** Shared
-heap, shared intrinsics, and any V8 bug or side channel crosses it. For mutually
-hostile scripts the boundary has to be the isolate (eat the 2-5 ms) or the
-process. `jsvm` as written is isolate-per-process, so it is already on the safe
-side of that line.
-
-## Adding host functions
-
-1. Write the callback in `src/bindings.cc`.
-2. Add it to `kExternalReferences`, **appending only**. Reordering the array
-   makes an old snapshot call the wrong function pointer.
+1. Write the V8 callback in [`src/bindings.cc`](src/bindings.cc).
+2. Append its pointer to `kExternalReferences`. Do not reorder existing entries.
 3. Register it in `InstallGlobals`.
-4. Rebuild. The snapshot regenerates automatically; adding a reference without
-   rebuilding the blob aborts on deserialization.
+4. Rebuild so the snapshot and runner share the new reference table.
+
+An old snapshot can call the wrong native address when the external-reference order changes. jsvm therefore builds the blob and final binary as one unit.
+
+## Deliberate limits
+
+jsvm runs classic scripts, not ES modules. It has no module loader, timers, `fetch`, filesystem API, `process`, CommonJS globals, or browser DOM.
+
+The build also removes `Intl`, Temporal, and WebAssembly to reduce size and external data requirements. Add features only when your workload needs them.
+
+`--single-threaded` disables background compilation and concurrent marking. That favors jobs under roughly 100 ms; long-running or hot workloads may perform better with V8's default platform.
+
+## Isolation and untrusted code
+
+Each process gets a fresh V8 isolate, and the JavaScript host surface exposes no file or network access. The Docker image adds a non-root user and contains no shell or userland tools.
+
+V8's internal sandbox and an isolate do not form a complete security boundary for hostile native exploits. Run untrusted scripts inside a hardened container or VM with OS-level CPU, memory, syscall, filesystem, and network controls.
+
+The `--heap` option constrains V8's managed heap, not total process memory. V8 also reserves a large virtual address range, so test cgroup, seccomp, and address-space limits on the target runtime.
+
+## Scaling beyond one shot
+
+jsvm chooses isolate-per-process. The verified build paid about 3 ms to start, then discarded all state at exit.
+
+For high-throughput trusted jobs, keep one isolate per worker thread and create a context from the snapshot per job. Context creation can cut overhead, but contexts share a heap and are not a security boundary.
+
+## Project map
+
+| Path | Role |
+|---|---|
+| [`Dockerfile`](Dockerfile) | Fetches V8, builds the embedder, runs smoke tests, and creates the `scratch` image. |
+| [`args.gn`](args.gn) | Defines the stripped V8 monolith and ABI-affecting build flags. |
+| [`Makefile`](Makefile) | Builds the snapshot tool, embeds the blob, links jsvm, and runs checks. |
+| [`src/jsvm.cc`](src/jsvm.cc) | Parses the CLI, creates the isolate, enforces limits, runs the script, and handles code cache. |
+| [`src/bindings.cc`](src/bindings.cc) | Defines native globals, external references, file helpers, and exception reporting. |
+| [`src/preload.js`](src/preload.js) | Defines JavaScript globals serialized into the startup snapshot. |
+| [`src/mksnapshot_tool.cc`](src/mksnapshot_tool.cc) | Evaluates the preload and serializes the default context. |
+| [`src/snapshot_blob.S`](src/snapshot_blob.S) | Embeds `snapshot.bin` directly into the final binary's read-only data. |
+
+<details>
+<summary><strong>V8 upgrade notes</strong></summary>
+
+### Keep Temporal disabled
+
+With this standalone monolith, enabling Temporal leaves an unresolved `temporal_rs_Instant_epoch_milliseconds` symbol. Linking the Rust `temporal_capi` archive is possible but defeats this build's size goal.
+
+### Extract ABI defines
+
+Pointer compression, the V8 sandbox, and Smi layout change public struct layouts. The Makefile derives matching `-D` values through `gn desc`; hand-written values can produce silent heap corruption.
+
+### Keep one standard library ABI
+
+V8 exposes standard-library types in public headers. Both V8 and the embedder use system headers here, with `use_custom_libcxx=false` and `use_sysroot=false`.
+
+### Use V8's Clang and lld
+
+The official build emits ThinLTO bitcode into `libv8_monolith.a`. The Makefile uses V8's bundled Clang and `lld`; GNU `ld` cannot link that archive.
+
+### Check snapshot APIs
+
+`v8::SnapshotCreator` and `v8::ScriptOrigin` have changed signatures across V8 releases. Search the `VERSION RISK` comments and check the matching V8 headers before bumping the pin.
+
+</details>
