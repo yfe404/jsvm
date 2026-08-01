@@ -36,6 +36,12 @@ struct Options {
   size_t heap_mb = 128;
   std::string script_path;  // empty => read stdin
   std::string cache_path;   // empty => no code cache
+  // Script origin reported to V8. Empty => derive from script_path, else
+  // "<stdin>". Worth overriding because the origin is not cosmetic: V8 writes
+  // it into Error().stack as the resource name, so a script that reads its own
+  // stack consumes the origin as input. Pinning it makes that input a constant
+  // instead of an accident of how the script was invoked.
+  std::string origin;
   bool quiet = false;
 };
 
@@ -142,6 +148,8 @@ void Usage() {
           "  --timeout=MS   wall-clock limit, 0 disables (default 5000)\n"
           "  --heap=MB      old-space ceiling (default 128)\n"
           "  --cache=PATH   read/write a persistent code cache\n"
+          "  --origin=NAME  script origin V8 reports in Error().stack\n"
+          "                 (default: the script path, or <stdin>)\n"
           "  --quiet        do not print the completion value\n"
           "  --v8=FLAG      pass FLAG through to V8, repeatable\n"
           "                 e.g. --v8=--max-semi-space-size=32\n");
@@ -161,6 +169,8 @@ int main(int argc, char* argv[]) {
       opt.heap_mb = std::strtoul(arg.c_str() + 7, nullptr, 10);
     } else if (arg.rfind("--cache=", 0) == 0) {
       opt.cache_path = arg.substr(8);
+    } else if (arg.rfind("--origin=", 0) == 0) {
+      opt.origin = arg.substr(9);
     } else if (arg.rfind("--v8=", 0) == 0) {
       v8_flags.push_back(arg.substr(5));
     } else if (arg == "--quiet") {
@@ -288,7 +298,9 @@ int main(int argc, char* argv[]) {
     v8::TryCatch try_catch(isolate);
 
     const std::string origin =
-        opt.script_path.empty() ? "<stdin>" : opt.script_path;
+        !opt.origin.empty()
+            ? opt.origin
+            : (opt.script_path.empty() ? "<stdin>" : opt.script_path);
 
     bool cache_used = false;
     v8::Local<v8::Script> script;
