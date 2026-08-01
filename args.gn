@@ -1,0 +1,65 @@
+# V8 build args for a minimal embeddable monolith.
+#
+# Produces out/rel/obj/libv8_monolith.a containing V8 + the built-in snapshot.
+# Verify against `gn args out/rel --list` after any V8 version bump; args get
+# renamed and removed upstream without ceremony.
+
+# --- toolchain -------------------------------------------------------------
+# is_clang=true is the ONLY configuration upstream tests. Do not set false.
+is_clang = true
+
+# Both of these are set to false ON PURPOSE. V8's bundled libc++ and bundled
+# Debian sysroot are fine for building V8 itself, but v8.h exposes std::unique_ptr,
+# std::shared_ptr and std::vector in its public API. If the monolith is built
+# against V8's libc++ and the embedder against the system's, you get an ABI
+# mismatch that shows up as corruption, not a link error. Using the system
+# headers on both sides removes the whole class of problem.
+use_custom_libcxx = false
+use_sysroot = false
+treat_warnings_as_errors = false
+
+# --- release / size --------------------------------------------------------
+is_debug = false
+is_official_build = true
+is_component_build = false
+dcheck_always_on = false
+
+# MANDATORY alongside is_official_build in a STANDALONE V8 checkout.
+# build/config/compiler/pgo/pgo.gni flips chrome_pgo_phase to 2 whenever
+# (is_official_build && is_linux && !dcheck_always_on), which then runs
+# //tools/update_pgo_profiles.py -- a Chromium tool that does not exist here.
+# gn gen dies with "can't open file tools/update_pgo_profiles.py".
+chrome_pgo_phase = 0
+symbol_level = 0
+strip_debug_info = true
+exclude_unwind_tables = true
+
+target_cpu = "x64"
+v8_target_cpu = "x64"
+
+# --- monolith --------------------------------------------------------------
+v8_monolithic = true
+v8_static_library = true
+v8_use_external_startup_data = false   # snapshot lands inside the .a
+
+# --- feature strip ---------------------------------------------------------
+v8_enable_i18n_support = false     # -8MB code, and no icudtl.dat to ship
+icu_use_data_file = false
+v8_enable_temporal_support = false # MANDATORY: see README, link breaks otherwise
+v8_enable_webassembly = false     # -5MB
+v8_enable_gdbjit = false
+v8_enable_test_features = false
+v8_deprecation_warnings = false
+v8_imminent_deprecation_warnings = false
+enable_rust = false
+use_glib = false
+use_udev = false
+
+# --- performance -----------------------------------------------------------
+v8_enable_builtins_optimization = true
+
+# ABI-AFFECTING. These two change struct layouts. The embedder must compile
+# with the matching -D defines or you get silent heap corruption, not a link
+# error. The Makefile extracts them via `gn desc` rather than hardcoding.
+v8_enable_pointer_compression = true
+v8_enable_sandbox = true
