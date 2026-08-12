@@ -232,6 +232,13 @@ The snapshot freezes build-time values. Do not bake in `Date.now()`, `Math.rando
 
 An old snapshot can call the wrong native address when the external-reference order changes. jsvm therefore builds the blob and final binary as one unit.
 
+The pinned monolith disables indirect-call CFI. V8's official-build icall CFI
+restricts callback targets to functions linked into the monolith, while jsvm's
+documented extension path defines callbacks in the final embedder executable.
+Leaving icall CFI enabled can therefore trap before a callback installed through
+a public V8 embedder API executes. OS process isolation remains required for
+untrusted scripts regardless of this build setting.
+
 ## Deliberate limits
 
 jsvm runs classic scripts, not ES modules. It has no module loader, timers, `fetch`, filesystem API, `process`, CommonJS globals, or browser DOM.

@@ -24,6 +24,14 @@ is_official_build = true
 is_component_build = false
 dcheck_always_on = false
 
+# jsvm is a static embedder whose supported extension path installs callbacks
+# from the final executable (for example V8's public dynamic-code-generation
+# callback). Official-build indirect-call CFI otherwise admits only targets
+# linked into libv8_monolith and traps before an embedder-owned callback runs.
+# Keep the monolith compatible with V8's public embedder callback APIs.
+is_cfi = false
+use_cfi_icall = false
+
 # MANDATORY alongside is_official_build in a STANDALONE V8 checkout.
 # build/config/compiler/pgo/pgo.gni flips chrome_pgo_phase to 2 whenever
 # (is_official_build && is_linux && !dcheck_always_on), which then runs
